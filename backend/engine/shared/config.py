@@ -76,6 +76,13 @@ WATCH_AUTO_ANALYZE = os.getenv("WATCH_AUTO_ANALYZE", "") == "1"     # each new f
 WATCH_ALERT_MIN_CRORE = float(os.getenv("WATCH_ALERT_MIN_CRORE", "10"))
 WATCH_WEBHOOK_URL = os.getenv("WATCH_WEBHOOK_URL", "")              # Slack/Teams incoming webhook
 
+# sign-in (see engine/shared/auth.py)
+AUTH_SESSION_HOURS = int(os.getenv("AUTH_SESSION_HOURS", "12"))
+AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "1") != "0"     # 0 only for plain-http local testing
+AUTH_COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax").lower()
+LIMIT_ANALYSES_PER_DAY = int(os.getenv("LIMIT_ANALYSES_PER_DAY", "20"))
+LIMIT_CHATS_PER_DAY = int(os.getenv("LIMIT_CHATS_PER_DAY", "200"))
+
 # Some news gives amounts in dollars. This rate is MY assumption and is printed in the working.
 USD_INR = 88.0
 

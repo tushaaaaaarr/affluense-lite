@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CircleAlert, ExternalLink, LoaderCircle, UserRound, X } from "lucide-react";
-import { API_URL, amountLabel, apiError, errorDetail, evidenceHref, reasonLabel } from "./shared";
+import { amountLabel, api, apiError, errorDetail, evidenceHref, reasonLabel } from "./shared";
 
 export default function PersonProfile({ name, onClose, onOpenRun }) {
   const [current, setCurrent] = useState(name);
@@ -13,7 +13,7 @@ export default function PersonProfile({ name, onClose, onOpenRun }) {
     let cancelled = false;
     setProfile(null);
     setError("");
-    fetch(`${API_URL}/api/person?${new URLSearchParams({ name: current })}`)
+    api(`/api/person?${new URLSearchParams({ name: current })}`)
       .then(async (response) => {
         const body = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(errorDetail(body, "Could not load this profile."));

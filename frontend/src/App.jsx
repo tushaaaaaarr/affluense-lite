@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { ArrowDownRight, ArrowLeft, ArrowUpRight, Bell, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardCheck, Download, ExternalLink, FileText, FileUp, History, KeyRound, ListOrdered, LoaderCircle, MessageSquareText, Moon, Quote, Search, ShieldCheck, Sparkles, Sun, Target, UserRound, Users, X } from "lucide-react";
+import { ArrowDownRight, ArrowLeft, ArrowUpRight, Bell, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardCheck, Download, ExternalLink, FileText, FileUp, History, ListOrdered, LoaderCircle, LogOut, MessageSquareText, Moon, Quote, Search, ShieldCheck, Sparkles, Sun, Target, UserRound, Users, X } from "lucide-react";
 import Assistant from "./Assistant";
 import LeadsView from "./LeadsView";
+import Login from "./Login";
 import PersonProfile from "./PersonProfile";
+import UsersAdmin from "./UsersAdmin";
 import WatchPanel from "./WatchPanel";
-import { API_URL, amountLabel, apiError, basicAuthHeader, errorDetail, evidenceHref, percent, reasonLabel } from "./shared";
+import { ROLE_LABELS, ROLE_RANK, SIGNED_OUT_EVENT, amountLabel, api, apiError, errorDetail, evidenceHref, percent, reasonLabel } from "./shared";
 
 const STAGES = [
   { id: "fetch", label: "Read sources" },
@@ -115,7 +117,10 @@ async function downloadWorkbook(result) {
   XLSX.writeFile(workbook, `${filename}.xlsx`);
 }
 
-function App() {
+function Workspace({ session, onSignOut, onUsageChange }) {
+  const { user, usage } = session;
+  const isManager = ROLE_RANK[user.role] >= ROLE_RANK.manager;
+  const isAdmin = user.role === "admin";
   const [name, setName] = useState("");
   const [sourceText, setSourceText] = useState("");
   const [followWeb, setFollowWeb] = useState(false);
@@ -123,9 +128,6 @@ function App() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
-  const [logsUsername, setLogsUsername] = useState("");
-  const [logsPassword, setLogsPassword] = useState("");
-  const [logsAuthenticated, setLogsAuthenticated] = useState(false);
   const [logKind, setLogKind] = useState("runs");
   const [logData, setLogData] = useState(null);
   const [logsError, setLogsError] = useState("");
@@ -157,7 +159,7 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/watch`)
+    api("/api/watch")
       .then((response) => (response.ok ? response.json() : null))
       .then((body) => body && setWatchUnseen(unseenFilings(body.items || [])))
       .catch(() => {});
@@ -200,7 +202,7 @@ function App() {
 
   async function loadRuns() {
     try {
-      const response = await fetch(`${API_URL}/api/runs`);
+      const response = await api("/api/runs");
       if (response.ok) setRuns((await response.json()).runs || []);
     } catch {
       // history is optional; the form works without it
@@ -211,7 +213,7 @@ function App() {
     setError("");
     setOpeningRun(id);
     try {
-      const response = await fetch(`${API_URL}/api/runs/${encodeURIComponent(id)}`);
+      const response = await api(`/api/runs/${encodeURIComponent(id)}`);
       const body = await response.json();
       if (!response.ok) throw new Error(errorDetail(body, "Could not open this analysis."));
       showResult(body, id, options);
@@ -253,9 +255,9 @@ function App() {
         formData.append("source_file", sourceFile);
         formData.append("follow_web", String(followWeb));
         formData.append("stream", "true");
-        response = await fetch(`${API_URL}/api/events/analyze-upload`, { method: "POST", body: formData });
+        response = await api("/api/events/analyze-upload", { method: "POST", body: formData });
       } else {
-        response = await fetch(`${API_URL}/api/events/analyze`, {
+        response = await api("/api/events/analyze", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: name.trim(), urls, follow_web: followWeb, stream: true }),
@@ -272,65 +274,56 @@ function App() {
       setError(apiError(reason));
     } finally {
       setLoading(false);
+      onUsageChange();
     }
   }
 
   async function loadLogs(kind = logKind) {
-    if (!logsUsername || !logsPassword) {
-      setLogsError("Enter the log username and password configured on the backend.");
-      return;
-    }
     setLogKind(kind);
     setLogsError("");
+    setLogData(null);
+    if (kind === "users") return;
     setLogsLoading(true);
     try {
-      const endpoint = kind === "reviews" ? "/api/reviews" : `/api/logs/${kind}`;
-      const response = await fetch(`${API_URL}${endpoint}`, {
-        headers: { Authorization: basicAuthHeader(logsUsername, logsPassword) },
-      });
+      const endpoint = { reviews: "/api/reviews", audit: "/api/audit" }[kind] || `/api/logs/${kind}`;
+      const response = await api(endpoint);
       const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not load the log.");
+      if (!response.ok) throw new Error(errorDetail(body, "Could not load the log."));
       setLogData(body);
-      setLogsAuthenticated(true);
     } catch (reason) {
-      setLogData(null);
-      setLogsAuthenticated(false);
-      setLogsError(reason.message === "Failed to fetch"
-        ? "Can't reach the analysis API. Check its URL and that the backend is awake."
-        : reason.message);
+      setLogsError(apiError(reason));
     } finally {
       setLogsLoading(false);
     }
   }
 
+  function openLogs() {
+    setLogsOpen(true);
+    loadLogs(logKind);
+  }
+
   async function downloadLogCsv() {
-    if (!logsUsername || !logsPassword) {
-      setLogsError("Enter the log username and password configured on the backend.");
-      return;
-    }
     setLogsError("");
     setDownloadLoading(true);
     try {
-      if (logKind === "reviews") {
+      if (logKind === "reviews" || logKind === "audit") {
         const rows = logData?.rows || [];
         const columns = logData?.columns || [];
         const content = [columns.map(csvCell).join(","), ...rows.map((row) => columns.map((column) => csvCell(row[column])).join(","))].join("\r\n");
         const blobUrl = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
         const link = document.createElement("a");
         link.href = blobUrl;
-        link.download = "rm_reviews.csv";
+        link.download = logKind === "audit" ? "audit_log.csv" : "rm_reviews.csv";
         document.body.appendChild(link);
         link.click();
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
         return;
       }
-      const response = await fetch(`${API_URL}/api/logs/csv/${logKind}`, {
-        headers: { Authorization: basicAuthHeader(logsUsername, logsPassword) },
-      });
+      const response = await api(`/api/logs/csv/${logKind}`);
       if (!response.ok) {
         const body = await response.json();
-        throw new Error(body.detail || "Could not download the log.");
+        throw new Error(errorDetail(body, "Could not download the log."));
       }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -341,9 +334,7 @@ function App() {
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (reason) {
-      setLogsError(reason.message === "Failed to fetch"
-        ? "Can't reach the analysis API. Check its URL and that the backend is awake."
-        : reason.message);
+      setLogsError(apiError(reason));
     } finally {
       setDownloadLoading(false);
     }
@@ -386,19 +377,11 @@ function App() {
       setReviewStatuses((current) => ({ ...current, [key]: "Choose a review decision first." }));
       return;
     }
-    if (!logsUsername || !logsPassword) {
-      setReviewStatuses((current) => ({ ...current, [key]: "Sign in under Logs to save reviews." }));
-      setLogsOpen(true);
-      return;
-    }
     setReviewStatuses((current) => ({ ...current, [key]: "Saving…" }));
     try {
-      const response = await fetch(`${API_URL}/api/reviews`, {
+      const response = await api("/api/reviews", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: basicAuthHeader(logsUsername, logsPassword),
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           run_id: result.run_id || result.event,
           event: result.event,
@@ -408,7 +391,7 @@ function App() {
         }),
       });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "Could not save this review.");
+      if (!response.ok) throw new Error(errorDetail(body, "Could not save this review."));
       setReviewStatuses((current) => ({ ...current, [key]: "Saved to review history." }));
     } catch (reason) {
       setReviewStatuses((current) => ({ ...current, [key]: reason.message }));
@@ -442,8 +425,13 @@ function App() {
   const logLabels = logKind === "costs"
     ? { run_id: "Run ID", time: "Time", event: "Event", stage: "Stage", person: "Person", model: "Model", in_tokens: "Input tokens", out_tokens: "Output tokens", cost_usd: "Cost (USD)", seconds: "Seconds", cached: "Cached" }
     : logKind === "reviews"
-      ? { run_id: "Run ID", event: "Event", person: "Person", decision: "Decision", note: "Note", updated_at: "Reviewed at" }
-      : { run_id: "Run ID", time: "Time", event: "Event", model: "Model", llm_calls: "Calls", cached_calls: "Cached", cost_usd: "Cost (USD)", wall_seconds: "Wall seconds", people: "People", cost_per_person_usd: "Cost / person" };
+      ? { run_id: "Run ID", event: "Event", person: "Person", decision: "Decision", note: "Note", reviewer: "Reviewer", updated_at: "Reviewed at" }
+      : logKind === "audit"
+        ? { time: "Time (UTC)", user: "User", action: "Action", detail: "Detail" }
+        : { run_id: "Run ID", time: "Time", event: "Event", model: "Model", llm_calls: "Calls", cached_calls: "Cached", cost_usd: "Cost (USD)", wall_seconds: "Wall seconds", people: "People", cost_per_person_usd: "Cost / person" };
+  const logTabs = [["runs", "Run history"], ["costs", "Model calls"], ["reviews", "RM reviews"], ["audit", "Audit trail"], ...(isAdmin ? [["users", "Users"]] : [])];
+  const csvName = { reviews: "rm_reviews.csv", costs: "cost_log.csv", audit: "audit_log.csv" }[logKind] || "runs.csv";
+  const analysesLeft = usage?.analysis?.limit == null ? null : Math.max(0, usage.analysis.limit - usage.analysis.used);
 
   return (
     <main className="app-shell">
@@ -462,8 +450,14 @@ function App() {
         <div className="topbar-actions">
           <button className="theme-toggle filings-button" type="button" onClick={() => setWatchOpen(true)} aria-label={`New filings${watchUnseen ? ` (${watchUnseen} unseen)` : ""}`} title="New filings"><Bell size={16} />{watchUnseen > 0 && <span className="filings-badge">{watchUnseen > 9 ? "9+" : watchUnseen}</span>}</button>
           <button className="theme-toggle" type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`} title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
-          <button className="logs-open-button" type="button" onClick={() => setLogsOpen(true)} aria-expanded={logsOpen}><ClipboardCheck size={15} /> Review & logs</button>
+          {isManager && <button className="logs-open-button" type="button" onClick={openLogs} aria-expanded={logsOpen}><ClipboardCheck size={15} /> Review & logs</button>}
           <a className="docs-link" href="https://github.com/tushaaaaaarr/affluense-lite" target="_blank" rel="noreferrer">Project <ExternalLink size={14} /></a>
+          <div className="user-chip" title={user.email}>
+            <UserRound size={14} />
+            <span className="user-chip-name">{user.name || user.email}</span>
+            <span className={`role-badge role-${user.role}`}>{ROLE_LABELS[user.role]}</span>
+            <button type="button" className="user-signout" onClick={onSignOut} aria-label="Sign out" title="Sign out"><LogOut size={14} /></button>
+          </div>
         </div>
       </header>
 
@@ -505,7 +499,7 @@ function App() {
               {loading ? <LoaderCircle className="spin" size={17} /> : <Search size={17} />}
               {loading ? "Reading sources…" : "Analyze event"}
             </button>
-            <p className="cost-note"><Sparkles size={13} /> Model usage capped at $2 per event</p>
+            <p className="cost-note"><Sparkles size={13} /> Model usage capped at $2 per event{analysesLeft != null && ` · ${analysesLeft} of ${usage.analysis.limit} analyses left today`}</p>
           </form>
           {runs.length > 0 && (
             <div className="history">
@@ -709,29 +703,53 @@ function App() {
       </div>
       </>}
       {logsOpen && <div className="logs-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setLogsOpen(false); }}><section className="logs-modal" role="dialog" aria-modal="true" aria-labelledby="logs-heading">
-        <div className="logs-heading"><div><h2 id="logs-heading">Review & logs</h2><p>Review model calls, cached runs, token counts, and per-person cost records.</p></div><button className="logs-close-button" type="button" aria-label="Close review and logs" onClick={() => setLogsOpen(false)}><X size={18} /></button></div>
-        <div className="logs-access">
-          <label htmlFor="logs-username"><KeyRound size={14} /> Log sign-in</label>
-          <div className="logs-token-row"><input id="logs-username" autoComplete="username" value={logsUsername} onChange={(event) => { setLogsUsername(event.target.value); setLogsAuthenticated(false); setLogData(null); }} placeholder="Username" /><input id="logs-password" type="password" autoComplete="current-password" value={logsPassword} onChange={(event) => { setLogsPassword(event.target.value); setLogsAuthenticated(false); setLogData(null); }} placeholder="Password" /><button type="button" className="secondary-button" onClick={() => loadLogs()} disabled={logsLoading}>{logsLoading ? "Signing in…" : logsAuthenticated ? "Refresh logs" : "Sign in"}</button></div>
-          <small>Use LOGS_USERNAME and LOGS_PASSWORD configured on the backend. Credentials stay in this browser session only.</small>
-        </div>
+        <div className="logs-heading"><div><h2 id="logs-heading">Review & logs</h2><p>Model calls, runs, RM review decisions and the audit trail of who did what.{isAdmin ? " Manage who can sign in under Users." : ""}</p></div><button className="logs-close-button" type="button" aria-label="Close review and logs" onClick={() => setLogsOpen(false)}><X size={18} /></button></div>
         <div className="logs-toolbar">
           <div className="log-tabs" role="tablist" aria-label="Log type">
-            <button type="button" role="tab" aria-selected={logKind === "runs"} className={logKind === "runs" ? "active" : ""} onClick={() => loadLogs("runs")}>Run history</button>
-            <button type="button" role="tab" aria-selected={logKind === "costs"} className={logKind === "costs" ? "active" : ""} onClick={() => loadLogs("costs")}>Model calls</button>
-            <button type="button" role="tab" aria-selected={logKind === "reviews"} className={logKind === "reviews" ? "active" : ""} onClick={() => loadLogs("reviews")}>RM reviews</button>
+            {logTabs.map(([kind, label]) => <button key={kind} type="button" role="tab" aria-selected={logKind === kind} className={logKind === kind ? "active" : ""} onClick={() => loadLogs(kind)}>{label}</button>)}
           </div>
-          <button type="button" className="secondary-button" onClick={downloadLogCsv} disabled={downloadLoading || !logData?.total}>{downloadLoading ? "Preparing…" : <><FileText size={14} /> Download {logKind === "reviews" ? "rm_reviews.csv" : logKind === "costs" ? "cost_log.csv" : "runs.csv"}</>}</button>
+          {logKind !== "users" && <button type="button" className="secondary-button" onClick={downloadLogCsv} disabled={downloadLoading || !logData?.total}>{downloadLoading ? "Preparing…" : <><FileText size={14} /> Download {csvName}</>}</button>}
         </div>
         {logsError && <div className="error-message logs-error" role="alert"><CircleAlert size={16} /> {logsError}</div>}
-        {logData && <><p className="logs-count">Showing {logData.rows.length} of {logData.total} {logKind === "costs" ? "model calls" : "runs"}. Download CSV for the complete file.</p><div className="table-wrap logs-table-wrap"><table className="logs-table"><thead><tr>{logData.columns.map((column) => <th key={column}>{logLabels[column] || column}</th>)}</tr></thead><tbody>{logData.rows.map((row, rowIndex) => <tr key={`${row.run_id}-${row.time}-${rowIndex}`}>{logData.columns.map((column) => <td key={column}>{row[column] || "—"}</td>)}</tr>)}{logData.rows.length === 0 && <tr><td className="no-people" colSpan={logData.columns.length}>No log entries yet.</td></tr>}</tbody></table></div></>}
+        {logKind === "users" && <UsersAdmin currentUserId={user.id} />}
+        {logsLoading && <p className="profile-loading"><LoaderCircle className="spin" size={16} /> Loading…</p>}
+        {logData && logKind !== "users" && <><p className="logs-count">Showing {logData.rows.length} of {logData.total} {logKind === "costs" ? "model calls" : logKind === "audit" ? "audit entries" : logKind === "reviews" ? "reviews" : "runs"}.{logKind === "runs" || logKind === "costs" ? " Download CSV for the complete file." : ""}</p><div className="table-wrap logs-table-wrap"><table className="logs-table"><thead><tr>{logData.columns.map((column) => <th key={column}>{logLabels[column] || column}</th>)}</tr></thead><tbody>{logData.rows.map((row, rowIndex) => <tr key={`${row.run_id || row.user}-${row.time || row.updated_at}-${rowIndex}`}>{logData.columns.map((column) => <td key={column}>{row[column] || "—"}</td>)}</tr>)}{logData.rows.length === 0 && <tr><td className="no-people" colSpan={logData.columns.length}>No log entries yet.</td></tr>}</tbody></table></div></>}
       </section></div>}
       <footer className="page-footer"><span>© Affluense Lite</span><span>Estimates are evidence-based and not financial advice.</span></footer>
       {profileName && <PersonProfile name={profileName} onClose={() => setProfileName(null)} onOpenRun={openRunFromAnywhere} />}
-      {watchOpen && <WatchPanel authHeader={logsUsername && logsPassword ? basicAuthHeader(logsUsername, logsPassword) : null} onClose={() => setWatchOpen(false)} onUseItem={analyzeWatchItem} onOpenRun={openRunFromAnywhere} onSeen={markFilingsSeen} />}
-      <Assistant focusRun={result?.saved_id ? { saved_id: result.saved_id, event: result.event } : null} onOpenPerson={setProfileName} />
+      {watchOpen && <WatchPanel canPoll={isManager} onClose={() => setWatchOpen(false)} onUseItem={analyzeWatchItem} onOpenRun={openRunFromAnywhere} onSeen={markFilingsSeen} />}
+      <Assistant focusRun={result?.saved_id ? { saved_id: result.saved_id, event: result.event } : null} onOpenPerson={setProfileName} onUsed={onUsageChange} />
     </main>
   );
+}
+
+function App() {
+  const [session, setSession] = useState(undefined);
+
+  async function refreshSession() {
+    try {
+      const response = await api("/api/auth/me");
+      setSession(response.ok ? await response.json() : null);
+    } catch {
+      setSession(null);
+    }
+  }
+
+  useEffect(() => {
+    refreshSession();
+    const signedOut = () => setSession(null);
+    window.addEventListener(SIGNED_OUT_EVENT, signedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, signedOut);
+  }, []);
+
+  async function signOut() {
+    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setSession(null);
+  }
+
+  if (session === undefined) return <main className="login-shell"><p className="profile-loading"><LoaderCircle className="spin" size={18} /> Loading…</p></main>;
+  if (!session) return <Login onSignedIn={setSession} />;
+  return <Workspace key={session.user.id} session={session} onSignOut={signOut} onUsageChange={refreshSession} />;
 }
 
 function unseenFilings(items) {

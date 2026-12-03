@@ -1,4 +1,19 @@
-export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
+// empty = same origin: Vite proxies /api in development and Vercel rewrites it in production,
+// so the session cookie is first-party
+export const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+export const SIGNED_OUT_EVENT = "affluense:signed-out";
+export const ROLE_RANK = { rm: 0, manager: 1, admin: 2 };
+export const ROLE_LABELS = { rm: "RM", manager: "Manager", admin: "Admin" };
+
+export async function api(path, { headers, ...options } = {}) {
+  const response = await fetch(`${API_URL}${path}`, {
+    credentials: "include",
+    ...options,
+    headers: { "X-Requested-With": "affluense", ...headers },
+  });
+  if (response.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+  return response;
+}
 
 export function percent(rate) {
   return rate == null ? "n/a" : `${Math.round(rate * 100)}%`;
@@ -41,12 +56,6 @@ export const TRANSACTION_LABELS = {
 
 export function reasonLabel(link) {
   return TRANSACTION_LABELS[link] || "Transaction not classified";
-}
-
-export function basicAuthHeader(username, password) {
-  const bytes = new TextEncoder().encode(`${username}:${password}`);
-  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
-  return `Basic ${btoa(binary)}`;
 }
 
 /** Reads a newline-delimited JSON response, calling onEvent for each object until it returns true. */

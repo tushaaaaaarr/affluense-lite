@@ -10,10 +10,10 @@ and a short RM brief.
 pip install -r backend/requirements.txt
 python -m pytest -q                     # offline tests with a fake model, no key needed
 
-# put your key and private log sign-in credentials in backend/.env (never commit it)
+# put your key and the first admin's sign-in in backend/.env (never commit it)
 copy backend/.env.example backend/.env  # then paste your key into backend/.env
 # backend/.env.example is set up for Google Gemini (free tier works). For Anthropic, see the
-# commented lines in it. Replace LOGS_USERNAME and LOGS_PASSWORD with private values too.
+# commented lines in it. Set ADMIN_EMAIL and a private ADMIN_PASSWORD (10+ characters) too.
 # Values already set in your shell override .env.
 
 # a saved event
@@ -42,16 +42,38 @@ CSV logs can be cleared when the service restarts or redeploys.
 1. Deploy this repository to Render using the blueprint in `backend/render.yaml` (or create a
     Python web service with build command `pip install -r backend/requirements.txt` and start command
     `uvicorn app:app --app-dir backend --host 0.0.0.0 --port $PORT`).
-2. In Render, set the model environment variables from `backend/.env.example`, plus
-    `FRONTEND_ORIGINS=https://<your-vercel-domain>`.
-3. Import the repository in Vercel with `frontend` as the root directory. Set
-    `VITE_API_URL=https://<your-render-service>.onrender.com`, then deploy.
+2. In Render, set the model environment variables from `backend/.env.example`, plus `ADMIN_EMAIL`,
+    `ADMIN_PASSWORD` and `FRONTEND_ORIGINS=https://<your-vercel-domain>`.
+3. In `frontend/vercel.json`, replace `YOUR-RENDER-SERVICE` with your Render service name, then import
+    the repository in Vercel with `frontend` as the root directory and leave `VITE_API_URL` unset.
+    Vercel forwards `/api/*` to Render, so the browser sees one site and the sign-in cookie works.
 4. For local development, install `backend/requirements.txt`, run
     `uvicorn app:app --app-dir backend --reload` from the repository root, and run `npm install` then
-    `npm run dev` from `frontend/`. Copy `frontend/.env.example` to `frontend/.env` if needed.
-    Set private `LOGS_USERNAME` and `LOGS_PASSWORD` values in Render's environment and local
-    `backend/.env`. The UI uses HTTP Basic sign-in for logs; keep these values out of the frontend
-    environment and never commit them.
+    `npm run dev` from `frontend/` (it forwards `/api` to `localhost:8000`; leave `VITE_API_URL` empty).
+    Sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `backend/.env`.
+
+### Sign-in, roles and limits
+
+Every endpoint except `/api/health` needs a signed-in user. There is no public sign-up: the first
+admin is created from `ADMIN_EMAIL`/`ADMIN_PASSWORD` when no users exist, and admins add people under
+**Review & logs → Users** (or `python backend/users.py add someone@bank.com --role rm`).
+
+| | RM | Manager | Admin |
+|---|---|---|---|
+| Analyze, chat, leads, profiles, filings, save reviews | ✓ | ✓ | ✓ |
+| Run/cost logs, all reviews, audit trail, "Check now" on filings | | ✓ | ✓ |
+| Add users, change roles, reset passwords, disable accounts | | | ✓ |
+
+- Passwords are salted scrypt hashes; sessions are random tokens in an `HttpOnly`, `Secure`,
+  `SameSite=Lax` cookie (12 hours), stored hashed on the server, so sign-out and disabling a user
+  take effect at once. State-changing requests must carry `X-Requested-With: affluense` (CSRF guard).
+- Five wrong passwords lock that email for 15 minutes.
+- Per-user daily limits: `LIMIT_ANALYSES_PER_DAY` (20) and `LIMIT_CHATS_PER_DAY` (200); admins are not limited.
+- The audit trail records sign-ins and failed attempts, analyses, profile views, review decisions,
+  user changes and feed checks. Chats count toward the daily limit but their text is not logged.
+- Users, sessions and the audit trail live in `backend/cache/auth.sqlite`. On Render's free disk they
+  reset on redeploy (the first admin is re-created from the environment); use a persistent disk or a
+  database before real client use.
 
 The API accepts public HTTP(S) source links and optional uploaded PDF copies for blocked sources.
 It exposes `/api/health`, `POST /api/events/analyze`, `POST /api/events/analyze-upload`, and
@@ -71,7 +93,7 @@ word by word from those results only (`POST /api/chat` with `"stream": true` ret
 once and records new IPO/buyback/acquisition filings for free; `--analyze` also runs the pipeline on
 each. Set `WATCH_ENABLED=1` to poll inside the API server, `WATCH_AUTO_ANALYZE=1` to analyze
 automatically (costs model credits), and `WATCH_WEBHOOK_URL` for Slack/Teams alerts. See
-`backend/.env.example`. Endpoints: `GET /api/watch`, `POST /api/watch/poll` (log sign-in),
+`backend/.env.example`. Endpoints: `GET /api/watch`, `POST /api/watch/poll` (manager or admin),
 `GET /api/leads`, `GET /api/person?name=`.
 
 ### Example UI inputs
@@ -123,10 +145,10 @@ The official filing states that 45.36% was acquired from Coding Ninjas' founders
 
 ### View and download cost logs
 
-Open **Run and cost logs**, sign in with the `LOGS_USERNAME` and `LOGS_PASSWORD` configured for the
-backend, and load either **Run history** (`runs.csv`) or **Model calls** (`cost_log.csv`). The UI
-shows the latest 100 rows and downloads the complete CSV. Access is password-protected because call
-logs may contain names. A fresh deployment shows empty logs until it has processed an event.
+Managers and admins open **Review & logs** and load either **Run history** (`runs.csv`) or
+**Model calls** (`cost_log.csv`). The UI shows the latest 100 rows and downloads the complete CSV.
+Access is limited to managers because call logs may contain names. A fresh deployment shows empty
+logs until it has processed an event.
 
 ### Evidence review and evaluation
 
@@ -135,8 +157,8 @@ count and URLs show whether evidence is corroborated across independent links. T
 rule-based heuristics, not calibrated probabilities; the amount range and its working remain separate.
 Use the per-row **RM review** control to accept, reject, or flag a lead and optionally record a note.
 Decisions are upserted by run and person in `backend/cache/reviews.sqlite`; **Review and logs → RM
-reviews** shows recent decisions and can export them as CSV. Review endpoints use the same Basic
-sign-in as cost logs. The database is local/ephemeral on a free Render instance.
+reviews** shows recent decisions with the reviewer and can export them as CSV. Any signed-in user can
+save a review; only managers and admins can list them. The database is local/ephemeral on a free Render instance.
 
 Run `python -m pytest -q` for the offline evaluation set. It includes source-quote verification,
 buyback spokesperson rejection, ambiguous-name handling, corroboration signals, and valid no-lead

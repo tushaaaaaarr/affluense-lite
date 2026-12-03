@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUpDown, CircleAlert, LoaderCircle, Repeat, Search, Users } from "lucide-react";
-import { API_URL, TRANSACTION_LABELS, amountLabel, apiError, errorDetail } from "./shared";
+import { TRANSACTION_LABELS, amountLabel, api, apiError, errorDetail } from "./shared";
 
 const HONORIFICS = /^(mr|mrs|ms|dr|shri|smt|sh|prof)\.?\s+/i;
 const normName = (name) => (name || "").toLowerCase().replace(HONORIFICS, "").replace(/[^a-z0-9]+/g, " ").trim();
@@ -26,7 +26,7 @@ export default function LeadsView({ onOpenPerson, onOpenRun }) {
   const [sort, setSort] = useState({ key: "amount", desc: true });
 
   useEffect(() => {
-    fetch(`${API_URL}/api/leads`)
+    api("/api/leads")
       .then(async (response) => {
         const body = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(errorDetail(body, "Could not load leads."));

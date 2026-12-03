@@ -1,3 +1,6 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/" }]
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://affluense-lite.onrender.com/api/:path*" },
+    { "source": "/(.*)", "destination": "/" }
+  ]
 }

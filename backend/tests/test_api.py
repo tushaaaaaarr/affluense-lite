@@ -1,5 +1,4 @@
 from fastapi.testclient import TestClient
-import base64
 import json
 import socket
 import sqlite3
@@ -150,27 +149,7 @@ def test_saved_run_ids_cannot_escape_the_outputs_folder():
     assert client.get("/api/runs/missing-run").status_code == 404
 
 
-def test_log_routes_require_username_and_password(monkeypatch):
-    monkeypatch.setattr(api, "LOGS_USERNAME", "logs-user")
-    monkeypatch.setattr(api, "LOGS_PASSWORD", "secret-pass")
-
-    response = client.get("/api/logs/runs")
-
-    assert response.status_code == 401
-    assert response.headers["www-authenticate"] == "Basic"
-    assert client.get("/api/reviews").status_code == 401
-
-    wrong_credentials = base64.b64encode(b"logs-user:wrong-pass").decode("ascii")
-    wrong_response = client.get(
-        "/api/logs/runs",
-        headers={"Authorization": f"Basic {wrong_credentials}"},
-    )
-    assert wrong_response.status_code == 401
-
-
 def test_log_routes_show_rows_and_download_csv(monkeypatch, tmp_path):
-    monkeypatch.setattr(api, "LOGS_USERNAME", "logs-user")
-    monkeypatch.setattr(api, "LOGS_PASSWORD", "secret-pass")
     monkeypatch.setattr(costlog, "RUNS_PATH", tmp_path / "runs.csv")
     costlog.RUNS_PATH.write_text(
         "run_id,time,event,model,llm_calls,cached_calls,cost_usd,wall_seconds,people,cost_per_person_usd\n"
@@ -178,10 +157,8 @@ def test_log_routes_show_rows_and_download_csv(monkeypatch, tmp_path):
         encoding="utf-8",
     )
 
-    encoded_credentials = base64.b64encode(b"logs-user:secret-pass").decode("ascii")
-    headers = {"Authorization": f"Basic {encoded_credentials}"}
-    response = client.get("/api/logs/runs", headers=headers)
-    download = client.get("/api/logs/csv/runs", headers=headers)
+    response = client.get("/api/logs/runs")
+    download = client.get("/api/logs/csv/runs")
 
     assert response.status_code == 200
     assert response.json()["total"] == 1
@@ -191,17 +168,13 @@ def test_log_routes_show_rows_and_download_csv(monkeypatch, tmp_path):
     assert "run-1" in download.text
 
 
-def test_review_decisions_are_persisted_and_password_protected(monkeypatch):
-    monkeypatch.setattr(api, "LOGS_USERNAME", "logs-user")
-    monkeypatch.setattr(api, "LOGS_PASSWORD", "secret-pass")
+def test_review_decisions_are_persisted_with_the_reviewer(monkeypatch):
     db = sqlite3.connect(":memory:", check_same_thread=False)
     db.execute(
         "create table reviews (run_id text, event text, person text, decision text, note text, "
-        "updated_at text, primary key (run_id, person))"
+        "updated_at text, reviewer text not null default '', primary key (run_id, person))"
     )
     monkeypatch.setattr(reviews, "_db", db)
-    encoded_credentials = base64.b64encode(b"logs-user:secret-pass").decode("ascii")
-    headers = {"Authorization": f"Basic {encoded_credentials}"}
     payload = {
         "run_id": "run-1",
         "event": "Example IPO",
@@ -210,14 +183,15 @@ def test_review_decisions_are_persisted_and_password_protected(monkeypatch):
         "note": "Quote and amount checked.",
     }
 
-    saved = client.post("/api/reviews", json=payload, headers=headers)
-    history = client.get("/api/reviews", headers=headers)
+    saved = client.post("/api/reviews", json=payload)
+    history = client.get("/api/reviews")
 
     assert saved.status_code == 200
     assert history.status_code == 200
     assert history.json()["total"] == 1
     assert history.json()["rows"][0]["decision"] == "accepted"
     assert history.json()["rows"][0]["note"] == "Quote and amount checked."
+    assert history.json()["rows"][0]["reviewer"] == "admin@test.local"
 
 
 def test_upload_pdf_for_blocked_source(monkeypatch, tmp_path):

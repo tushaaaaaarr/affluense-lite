@@ -7,8 +7,24 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
-from engine.shared import config, costlog
+from engine.shared import auth, config, costlog
 from engine.steps import followon
+
+TEST_ADMIN = {"id": 1, "email": "admin@test.local", "name": "Test admin", "role": "admin", "active": 1,
+              "created_at": "", "last_login": None}
+
+
+@pytest.fixture(autouse=True)
+def signed_in_as_admin(monkeypatch, request):
+    """API tests run as an admin; tests marked real_auth go through the real sign-in instead."""
+    monkeypatch.setattr(auth, "_db", auth.connect(":memory:"))
+    if request.node.get_closest_marker("real_auth"):
+        yield
+        return
+    from backend import app as api
+    api.app.dependency_overrides[api.current_user] = lambda: TEST_ADMIN
+    yield
+    api.app.dependency_overrides.pop(api.current_user, None)
 
 
 @pytest.fixture(autouse=True)

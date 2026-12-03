@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Bot, CircleAlert, LoaderCircle, MessageSquareText, Search, Send, X } from "lucide-react";
-import { API_URL, apiError, errorDetail, readNdjson } from "./shared";
+import { api, apiError, errorDetail, readNdjson } from "./shared";
 
 const CHAT_SUGGESTIONS = [
   "Which saved events have the largest estimated proceeds?",
@@ -106,7 +106,7 @@ function lookupSummary(lookups) {
   return labels.length ? labels.join(", ") : "";
 }
 
-export default function Assistant({ focusRun, onOpenPerson }) {
+export default function Assistant({ focusRun, onOpenPerson, onUsed }) {
   const [open, setOpen] = useState(false);
   const [useFocus, setUseFocus] = useState(true);
   const [messages, setMessages] = useState([]);
@@ -136,7 +136,7 @@ export default function Assistant({ focusRun, onOpenPerson }) {
     setError("");
     setBusy(true);
     try {
-      const response = await fetch(`${API_URL}/api/chat`, {
+      const response = await api("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ run_id: focusId || null, question, history, stream: true }),
@@ -165,6 +165,7 @@ export default function Assistant({ focusRun, onOpenPerson }) {
       setError(apiError(reason));
     } finally {
       setBusy(false);
+      onUsed?.();
     }
   }
 

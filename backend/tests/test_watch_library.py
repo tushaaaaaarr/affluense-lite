@@ -112,4 +112,3 @@ def test_leads_person_and_watch_endpoints(monkeypatch, watch_db):
     assert client.get("/api/person", params={"name": "Rajesh Sharma"}).json()["appearances"][0]["saved_id"] == "a-ipo"
     assert client.get("/api/person", params={"name": "Nobody Here"}).status_code == 404
     assert client.get("/api/watch").json()["items"] == []
-    assert client.post("/api/watch/poll").status_code in (401, 503)        # polling needs the log sign-in

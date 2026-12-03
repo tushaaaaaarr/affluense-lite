@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Bell, CircleAlert, ExternalLink, LoaderCircle, RefreshCw, X } from "lucide-react";
-import { API_URL, apiError, errorDetail } from "./shared";
+import { api, apiError, errorDetail } from "./shared";
 
 const STATUS_LABELS = { new: "New", analyzing: "Analyzing", analyzed: "Analyzed", no_leads: "No leads", failed: "Failed" };
 
-export default function WatchPanel({ authHeader, onClose, onUseItem, onOpenRun, onSeen }) {
+export default function WatchPanel({ canPoll, onClose, onUseItem, onOpenRun, onSeen }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [polling, setPolling] = useState(false);
@@ -12,7 +12,7 @@ export default function WatchPanel({ authHeader, onClose, onUseItem, onOpenRun, 
 
   async function load() {
     try {
-      const response = await fetch(`${API_URL}/api/watch`);
+      const response = await api("/api/watch");
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(errorDetail(body, "Could not load filings."));
       setData(body);
@@ -25,15 +25,11 @@ export default function WatchPanel({ authHeader, onClose, onUseItem, onOpenRun, 
   useEffect(() => { load(); }, []);
 
   async function pollNow() {
-    if (!authHeader) {
-      setNotice("Sign in under Review & logs to check the feeds now.");
-      return;
-    }
     setPolling(true);
     setNotice("");
     setError("");
     try {
-      const response = await fetch(`${API_URL}/api/watch/poll`, { method: "POST", headers: { Authorization: authHeader } });
+      const response = await api("/api/watch/poll", { method: "POST" });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(errorDetail(body, "Could not check the feeds."));
       setNotice(`${body.new.length} new filing${body.new.length === 1 ? "" : "s"}${body.errors.length ? `; ${body.errors.length} feed error(s)` : ""}.`);
@@ -63,7 +59,7 @@ export default function WatchPanel({ authHeader, onClose, onUseItem, onOpenRun, 
               + (data.alerts ? " · chat alerts on" : "")
               + (data.last_poll ? ` · last check ${new Date(data.last_poll).toLocaleString("en-IN")}` : " · never checked") : ""}
           </small>
-          <button type="button" className="secondary-button" onClick={pollNow} disabled={polling}>{polling ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />} Check now</button>
+          {canPoll && <button type="button" className="secondary-button" onClick={pollNow} disabled={polling}>{polling ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />} Check now</button>}
         </div>
         {notice && <p className="watch-notice">{notice}</p>}
         {error && <div className="error-message" role="alert"><CircleAlert size={16} /> {error}</div>}
@@ -85,7 +81,7 @@ export default function WatchPanel({ authHeader, onClose, onUseItem, onOpenRun, 
                 </div>
               </li>
             ))}
-            {items.length === 0 && <li className="no-people">No filings yet. Use "Check now" or wait for the next automatic check.</li>}
+            {items.length === 0 && <li className="no-people">No filings yet.{canPoll ? " Use \"Check now\" or wait for the next automatic check." : " They appear after the next feed check."}</li>}
           </ul>
         )}
       </section>

@@ -1,6 +1,5 @@
 import asyncio
 import csv
-import hmac
 import io
 import ipaddress
 import json
@@ -15,22 +14,21 @@ from uuid import uuid4
 from typing import Literal
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from engine import chat, pipeline, watcher
-from engine.shared import benchmark, config, costlog, library, report, reviews
+from engine.shared import auth, benchmark, config, costlog, library, report, reviews
 from engine.steps import ranker
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-LOGS_USERNAME = os.getenv("LOGS_USERNAME", "")
-LOGS_PASSWORD = os.getenv("LOGS_PASSWORD", "")
-_basic_auth = HTTPBasic(auto_error=False)
+SESSION_COOKIE = "affluense_session"
+CSRF_HEADER = ("x-requested-with", "affluense")
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 MAX_SOURCE_FILE_BYTES = 25 * 1024 * 1024
 ANALYSIS_FAILED = "Analysis failed. Check the source links and model API configuration, then try again."
 CHAT_FAILED = "The assistant could not answer. Check the model API configuration and try again."
@@ -91,6 +89,25 @@ class ChatRequest(BaseModel):
     stream: bool = False
 
 
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    name: str = Field(default="", max_length=120)
+    role: Literal["rm", "manager", "admin"] = "rm"
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    role: Literal["rm", "manager", "admin"] | None = None
+    active: bool | None = None
+    password: str | None = Field(default=None, max_length=200)
+
+
 async def _analyze_new_filings(items):
     for item in items:
         async with _analysis_lock:
@@ -110,6 +127,11 @@ async def _watch_loop():
 
 @asynccontextmanager
 async def lifespan(_app):
+    try:
+        if auth.ensure_admin(os.getenv("ADMIN_EMAIL", ""), os.getenv("ADMIN_PASSWORD", "")):
+            logger.info("Created the first admin user from ADMIN_EMAIL")
+    except auth.AuthError as exc:
+        logger.error("Could not create the first admin from ADMIN_EMAIL/ADMIN_PASSWORD: %s", exc)
     task = asyncio.create_task(_watch_loop()) if config.WATCH_ENABLED else None
     yield
     if task:
@@ -123,8 +145,9 @@ origins = [origin.strip() for origin in __import__("os").getenv(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_credentials=True,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "X-Requested-With"],
 )
 
 _analysis_lock = asyncio.Lock()
@@ -136,21 +159,103 @@ async def health():
     return {"status": "ok"}
 
 
-def _require_logs_access(credentials: HTTPBasicCredentials | None = Depends(_basic_auth)):
-    if not LOGS_USERNAME or not LOGS_PASSWORD:
-        raise HTTPException(status_code=503, detail="Log sign-in is not configured on the backend.")
-    if credentials is None or not (
-        hmac.compare_digest(credentials.username, LOGS_USERNAME)
-        and hmac.compare_digest(credentials.password, LOGS_PASSWORD)
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect log username or password.",
-            headers={"WWW-Authenticate": "Basic"},
-        )
+def _check_csrf(request):
+    # a custom header can't be sent cross-site without a CORS preflight, which only our origins pass
+    if request.method not in SAFE_METHODS and request.headers.get(CSRF_HEADER[0]) != CSRF_HEADER[1]:
+        raise HTTPException(status_code=403, detail="Request blocked: missing X-Requested-With header.")
 
 
-@app.get("/api/logs/csv/{kind}", dependencies=[Depends(_require_logs_access)])
+def current_user(request: Request):
+    _check_csrf(request)
+    user = auth.user_for_token(request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to continue.")
+    return user
+
+
+def require_role(role):
+    def dependency(user=Depends(current_user)):
+        if auth.RANK[user["role"]] < auth.RANK[role]:
+            raise HTTPException(status_code=403, detail=f"This needs the {role} role.")
+        return user
+    return dependency
+
+
+require_manager = require_role("manager")
+require_admin = require_role("admin")
+
+
+def _charge(user, kind):
+    try:
+        auth.charge(user, kind)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
+@app.post("/api/auth/login")
+async def login(body: LoginRequest, request: Request, response: Response):
+    _check_csrf(request)
+    try:
+        user = await run_in_threadpool(auth.authenticate, body.email, body.password)
+    except auth.AuthError as exc:
+        auth.audit(body.email.strip().lower()[:254], "login_failed")
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    response.set_cookie(SESSION_COOKIE, auth.create_session(user["id"]), httponly=True,
+                        secure=config.AUTH_COOKIE_SECURE, samesite=config.AUTH_COOKIE_SAMESITE,
+                        max_age=config.AUTH_SESSION_HOURS * 3600, path="/")
+    auth.audit(user, "login")
+    return {"user": user, "usage": auth.usage_today(user)}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request, response: Response, user=Depends(current_user)):
+    auth.delete_session(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=config.AUTH_COOKIE_SECURE,
+                           samesite=config.AUTH_COOKIE_SAMESITE)
+    auth.audit(user, "logout")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+async def me(user=Depends(current_user)):
+    return {"user": user, "usage": auth.usage_today(user)}
+
+
+@app.get("/api/users")
+async def read_users(_admin=Depends(require_admin)):
+    return {"users": auth.list_users()}
+
+
+@app.post("/api/users")
+async def add_user(body: UserCreate, admin=Depends(require_admin)):
+    try:
+        user = await run_in_threadpool(auth.create_user, body.email, body.password, body.role, body.name)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    auth.audit(admin, "user_create", f"{user['email']} as {user['role']}")
+    return user
+
+
+@app.post("/api/users/{user_id}")
+async def change_user(user_id: int, body: UserUpdate, admin=Depends(require_admin)):
+    if user_id == admin["id"] and (body.active is False or (body.role and body.role != "admin")):
+        raise HTTPException(status_code=422, detail="You can't remove your own admin access.")
+    try:
+        user = await run_in_threadpool(auth.update_user, user_id, body.role, body.active, body.password, body.name)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    changes = [k for k, v in body.model_dump().items() if v is not None]
+    auth.audit(admin, "user_update", f"{user['email']}: {', '.join(changes)}")
+    return user
+
+
+@app.get("/api/audit")
+async def read_audit(limit: int = Query(default=200, ge=1, le=1000), _manager=Depends(require_manager)):
+    rows = auth.recent_audit(limit)
+    return {"columns": ["time", "user", "action", "detail"], "rows": rows, "total": len(rows)}
+
+
+@app.get("/api/logs/csv/{kind}", dependencies=[Depends(require_manager)])
 async def download_log_csv(kind: Literal["costs", "runs"]):
     path_name, fields, filename = LOG_SPECS[kind]
     path = getattr(costlog, path_name)
@@ -165,7 +270,7 @@ async def download_log_csv(kind: Literal["costs", "runs"]):
     )
 
 
-@app.get("/api/logs/{kind}", dependencies=[Depends(_require_logs_access)])
+@app.get("/api/logs/{kind}", dependencies=[Depends(require_manager)])
 async def read_log(kind: Literal["costs", "runs"]):
     path_name, fields, _ = LOG_SPECS[kind]
     path = getattr(costlog, path_name)
@@ -176,22 +281,25 @@ async def read_log(kind: Literal["costs", "runs"]):
     return {"columns": fields, "rows": list(reversed(rows[-100:])), "total": len(rows)}
 
 
-@app.post("/api/reviews", dependencies=[Depends(_require_logs_access)])
-async def save_review(request: ReviewRequest):
-    return reviews.save(
+@app.post("/api/reviews")
+async def save_review(request: ReviewRequest, user=Depends(current_user)):
+    saved = reviews.save(
         request.run_id,
         request.event.strip(),
         request.person.strip(),
         request.decision,
         request.note.strip(),
+        user["email"],
     )
+    auth.audit(user, "review", f"{request.decision}: {request.person.strip()} ({request.event.strip()})")
+    return saved
 
 
-@app.get("/api/reviews", dependencies=[Depends(_require_logs_access)])
+@app.get("/api/reviews", dependencies=[Depends(require_manager)])
 async def read_reviews(limit: int = Query(default=100, ge=1, le=500)):
     rows = reviews.list_recent(limit)
     return {
-        "columns": ["run_id", "event", "person", "decision", "note", "updated_at"],
+        "columns": ["run_id", "event", "person", "decision", "note", "reviewer", "updated_at"],
         "rows": rows,
         "total": len(rows),
     }
@@ -260,8 +368,10 @@ def _stream_analysis(spec, follow_web, cleanup=None):
 
 
 @app.post("/api/events/analyze")
-async def analyze_event(request: AnalyzeRequest):
+async def analyze_event(request: AnalyzeRequest, user=Depends(current_user)):
     spec = {"name": request.name.strip(), "sources": request.urls}
+    _charge(user, "analysis")
+    auth.audit(user, "analyze", spec["name"])
     if request.stream:
         return _stream_analysis(spec, request.follow_web)
     return await _analyze(spec, request.follow_web)
@@ -275,6 +385,7 @@ async def analyze_event_with_pdf(
     source_file: UploadFile = File(...),
     follow_web: bool = Form(False),
     stream: bool = Form(False),
+    user=Depends(current_user),
 ):
     name = name.strip()
     source_urls = [_validate_public_url(url) for url in urls.splitlines() if url.strip()]
@@ -309,6 +420,8 @@ async def analyze_event_with_pdf(
         for url in source_urls
     ]
     spec = {"name": name, "sources": sources}
+    _charge(user, "analysis")
+    auth.audit(user, "analyze", f"{name} (with uploaded file)")
     if stream:
         return _stream_analysis(spec, follow_web, cleanup=lambda: file_path.unlink(missing_ok=True))
     try:
@@ -324,7 +437,7 @@ def _saved_report(run_id):
     return json.loads(path.read_text(encoding="utf-8")), path
 
 
-@app.get("/api/runs")
+@app.get("/api/runs", dependencies=[Depends(current_user)])
 def list_runs():
     runs = []
     for path in config.OUT_DIR.glob("*/report.json"):
@@ -346,7 +459,7 @@ def list_runs():
     return {"runs": runs}
 
 
-@app.get("/api/runs/{run_id}")
+@app.get("/api/runs/{run_id}", dependencies=[Depends(current_user)])
 def read_run(run_id: str):
     data, _ = _saved_report(run_id)
     for lead in (data.get("people") or []) + (data.get("institutions") or []):
@@ -362,7 +475,8 @@ def read_run(run_id: str):
 
 
 @app.post("/api/chat")
-async def chat_with_assistant(request: ChatRequest):
+async def chat_with_assistant(request: ChatRequest, user=Depends(current_user)):
+    _charge(user, "chat")
     reports = await run_in_threadpool(library.load_reports)
     focus = None
     if request.run_id:
@@ -395,21 +509,22 @@ async def chat_with_assistant(request: ChatRequest):
         raise HTTPException(status_code=502, detail=CHAT_FAILED) from exc
 
 
-@app.get("/api/leads")
+@app.get("/api/leads", dependencies=[Depends(current_user)])
 def list_leads():
     reports = library.load_reports()
     return {"rows": library.leads(reports), "events": len(reports)}
 
 
 @app.get("/api/person")
-def read_person(name: str = Query(min_length=2, max_length=200)):
+def read_person(name: str = Query(min_length=2, max_length=200), user=Depends(current_user)):
     profile = library.person(name.strip(), library.load_reports())
     if not profile["appearances"]:
         raise HTTPException(status_code=404, detail="No saved analysis mentions this name.")
+    auth.audit(user, "view_person", profile["name"])
     return profile
 
 
-@app.get("/api/watch")
+@app.get("/api/watch", dependencies=[Depends(current_user)])
 def read_watch():
     items, last_poll = watcher.recent()
     return {"enabled": config.WATCH_ENABLED, "interval_minutes": config.WATCH_INTERVAL_MINUTES,
@@ -417,8 +532,9 @@ def read_watch():
             "feeds": config.WATCH_FEEDS, "last_poll": last_poll, "items": items}
 
 
-@app.post("/api/watch/poll", dependencies=[Depends(_require_logs_access)])
-async def poll_watch():
+@app.post("/api/watch/poll")
+async def poll_watch(user=Depends(require_manager)):
+    auth.audit(user, "watch_poll")
     out = await run_in_threadpool(watcher.poll)
     if config.WATCH_AUTO_ANALYZE and out["new"]:
         task = asyncio.create_task(_analyze_new_filings(out["new"]))
