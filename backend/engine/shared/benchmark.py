@@ -88,3 +88,34 @@ def score(result, key):
 def for_result(result):
     key = key_for(result)
     return score(result, key) if key else None
+
+
+def run_facts(result):
+    """What produced a run and what it cost, so scores can be compared across models/prompts."""
+    funnel = result.get("funnel") or {}
+    checked = funnel.get("mentions_verified", 0) + funnel.get("mentions_rejected", 0)
+    return {
+        "versions": result.get("versions") or {},
+        "cost_usd": (result.get("cost") or {}).get("cost_usd"),
+        "wall_seconds": result.get("wall_seconds"),
+        "quote_pass_rate": _rate(funnel.get("mentions_verified", 0), checked),
+        "mentions_repaired": funnel.get("mentions_repaired", 0),
+    }
+
+
+def aggregate(scores):
+    """Micro-averaged over runs: every answer-key seller counts once per scored run."""
+    def total(section, field):
+        return sum(s[section][field] for s in scores)
+
+    found, expected = total("recall", "found"), total("recall", "expected")
+    correct, claimed = total("precision", "correct"), total("precision", "claimed")
+    exact, checked = total("shares", "exact"), total("shares", "checked")
+    routed, routable = total("routing", "correct"), total("routing", "checked")
+    return {
+        "runs": len(scores),
+        "recall": _rate(found, expected),
+        "precision": _rate(correct, claimed),
+        "routing": _rate(routed, routable),
+        "shares_exact": _rate(exact, checked),
+    }

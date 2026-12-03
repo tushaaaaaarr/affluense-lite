@@ -6,6 +6,8 @@ The model only sees the verified facts and is told not to add any. Then plain co
 note against THAT person's facts only: any number not in them, or a missing/cut-off note, and we
 use a boring template instead.
 """
+import hashlib
+
 from engine.shared import config, costlog, llm
 from engine.steps import verify
 from engine.steps.estimator import crore
@@ -15,6 +17,7 @@ SYSTEM = """You write short call-prep notes for a wealth relationship manager, o
 Use ONLY the facts given for that person. Do not add numbers, names, or claims not in their facts.
 3-4 short lines each. Say how sure we are. No contact details. No flattery.
 Return JSON only: {"briefs": [{"id": 1, "brief": "..."}]}"""
+PROMPT_VERSION = hashlib.sha256(SYSTEM.encode()).hexdigest()[:8]
 
 
 def template_brief(p, event_name):
@@ -54,7 +57,7 @@ def write_briefs(persons, event_name):
         facts = {i: _facts(p, event_name) for i, p in enumerate(batch, 1)}
         prompt = "\n\n".join(f"### id {i}\n{f}" for i, f in facts.items())
         try:
-            raw = llm.ask(SYSTEM, prompt, stage="brief", event=event_name, max_tokens=6000)
+            raw = llm.ask(SYSTEM, prompt, stage="brief", event=event_name, max_tokens=6000, json_mode=True)
             got = {int(b["id"]): (b.get("brief") or "").strip() for b in parse_json(raw)["briefs"]}
         except costlog.BudgetError as e:          # $ cap or daily quota: no more model calls
             notes.append(str(e))

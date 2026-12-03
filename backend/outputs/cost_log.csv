@@ -114,3 +114,5 @@ a50af119,2026-11-18T17:53:16,SEDEMAC_IPO,extract,,gemini-3.5-flash-lite,2862,179
 a50af119,2026-11-18T17:53:17,SEDEMAC_IPO,extract,,gemini-3.5-flash-lite,13056,3867,0.0,0.0,True
 a50af119,2026-11-18T17:53:35,SEDEMAC_IPO,brief,,gemini-3.5-flash-lite,1746,771,0.002451,18.43,False
 a50af119,2026-11-18T17:53:46,SEDEMAC_IPO,brief,,gemini-3.5-flash-lite,1395,670,0.002093,10.92,False
+2d487234,2026-12-03T14:04:09,assistant,chat_plan,,gemini-3.5-flash-lite,433,5,0.000142,9.16,False
+2d487234,2026-12-03T14:04:10,assistant,chat,,gemini-3.5-flash-lite,817,75,0.000433,0.81,False

@@ -13,7 +13,7 @@ DOC = ("Examplo Limited IPO. Price band Rs 100 to Rs 120 per equity share. "
        "The issue opens on 01 January 2026.")
 
 
-def fake_ask(system, prompt, stage, event, person="", max_tokens=0, model=None):
+def fake_ask(system, prompt, stage, event, person="", max_tokens=0, model=None, json_mode=False):
     if stage == "extract":
         return json.dumps({
             "event": {"company": "Examplo", "kind": "ipo", "price_low": 100, "price_high": 120,

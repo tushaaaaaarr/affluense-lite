@@ -42,7 +42,7 @@ def run_event(spec, follow_web=False, on_progress=None):
         if on_progress:
             on_progress(stage, message, data)
 
-    funnel = {"mentions_verified": 0, "mentions_rejected": 0, "fields_removed": 0}
+    funnel = {"mentions_verified": 0, "mentions_rejected": 0, "fields_removed": 0, "mentions_repaired": 0}
 
     # --- 1. fetch + extract from every source ---------------------------------------------
     progress("fetch", f"Opening {len(spec['sources'])} source link(s)")
@@ -99,8 +99,10 @@ def run_event(spec, follow_web=False, on_progress=None):
         funnel["mentions_verified"] += len(res["people"])
         funnel["mentions_rejected"] += len(res["dropped"]) - stripped
         funnel["fields_removed"] += stripped
-        progress("extract", f"{len(res['people'])} mentions passed the quote check, "
-                            f"{len(res['dropped']) - stripped} rejected, {stripped} unsupported fields removed",
+        funnel["mentions_repaired"] += res.get("repaired", 0)
+        progress("extract", f"{len(res['people'])} mentions passed the quote check"
+                            + (f" ({res.get('repaired')} after self-correction)" if res.get("repaired") else "")
+                            + f", {len(res['dropped']) - stripped} rejected, {stripped} unsupported fields removed",
                  verified=len(res["people"]), rejected=len(res["dropped"]) - stripped,
                  cost_usd=round(costlog.spent(name), 4))
         ev = res["event"]
@@ -211,5 +213,7 @@ def run_event(spec, follow_web=False, on_progress=None):
             "notes": notes, "cost": costlog.summary(name), "per_person": costlog.per_person(name),
             "wall_seconds": wall, "analysis_status": analysis_status, "funnel": funnel,
             "run_id": costlog.run_id,
+            "versions": {"model": config.MODEL, "extract_prompt": extractor.PROMPT_VERSION,
+                         "brief_prompt": briefer.PROMPT_VERSION},
             "source_counts": {"attempted": sources_attempted, "succeeded": sources_succeeded,
                               "failed": sources_failed}}

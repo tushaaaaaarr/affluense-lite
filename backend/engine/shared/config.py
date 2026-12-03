@@ -59,7 +59,22 @@ MAX_COST_PER_EVENT = 2.00      # the brief says aim for under $2
 MAX_CHARS_TO_LLM = 40000       # how much filing text we send for extraction (~10k tokens)
 MAX_LINKED_DOCS = 4            # a SEBI filing page can link several PDFs; read at most this many
 EXTRACT_MAX_OUT_TOKENS = 8000  # an RHP can list 20+ sellers; a cut-off JSON is useless
+EXTRACT_REPAIR_MAX = 15        # rejected mentions sent back for one self-correction pass (0 = off)
 BRIEF_BATCH = 10               # people per call-note request (free Gemini tier: 20 requests/day)
+
+# chat over a saved report: the report is the only knowledge the model gets
+CHAT_MAX_CONTEXT_CHARS = 60000
+CHAT_MAX_OUT_TOKENS = 1500
+CHAT_MAX_HISTORY = 8           # earlier turns resent with each question
+
+# filing-feed watcher (RSS/Atom). Polling inside the API server is off unless WATCH_ENABLED=1.
+WATCH_FEEDS = [u.strip() for u in os.getenv("WATCH_FEEDS", "https://www.sebi.gov.in/sebirss.xml").split(",")
+               if u.strip()]
+WATCH_ENABLED = os.getenv("WATCH_ENABLED", "") == "1"
+WATCH_INTERVAL_MINUTES = max(5, int(os.getenv("WATCH_INTERVAL_MINUTES", "60")))
+WATCH_AUTO_ANALYZE = os.getenv("WATCH_AUTO_ANALYZE", "") == "1"     # each new filing costs model credits
+WATCH_ALERT_MIN_CRORE = float(os.getenv("WATCH_ALERT_MIN_CRORE", "10"))
+WATCH_WEBHOOK_URL = os.getenv("WATCH_WEBHOOK_URL", "")              # Slack/Teams incoming webhook
 
 # Some news gives amounts in dollars. This rate is MY assumption and is printed in the working.
 USD_INR = 88.0

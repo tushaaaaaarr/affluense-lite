@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import socket
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -21,8 +22,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from engine import pipeline
-from engine.shared import benchmark, config, costlog, report, reviews
+from engine import chat, pipeline, watcher
+from engine.shared import benchmark, config, costlog, library, report, reviews
 from engine.steps import ranker
 
 logging.basicConfig(level=logging.INFO)
@@ -32,6 +33,7 @@ LOGS_PASSWORD = os.getenv("LOGS_PASSWORD", "")
 _basic_auth = HTTPBasic(auto_error=False)
 MAX_SOURCE_FILE_BYTES = 25 * 1024 * 1024
 ANALYSIS_FAILED = "Analysis failed. Check the source links and model API configuration, then try again."
+CHAT_FAILED = "The assistant could not answer. Check the model API configuration and try again."
 RUN_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,119}")
 LOG_SPECS = {
     "costs": ("CSV_PATH", costlog.FIELDS, "cost_log.csv"),
@@ -77,7 +79,44 @@ class ReviewRequest(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
-app = FastAPI(title="Affluense-lite API", version="1.0.0")
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    run_id: str | None = Field(default=None, max_length=120)
+    question: str = Field(min_length=2, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+    stream: bool = False
+
+
+async def _analyze_new_filings(items):
+    for item in items:
+        async with _analysis_lock:
+            await run_in_threadpool(watcher.analyze_item, item)
+
+
+async def _watch_loop():
+    while True:
+        try:
+            out = await run_in_threadpool(watcher.poll)
+            if config.WATCH_AUTO_ANALYZE:
+                await _analyze_new_filings(out["new"])
+        except Exception:
+            logger.exception("Filing watch failed")
+        await asyncio.sleep(config.WATCH_INTERVAL_MINUTES * 60)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(_watch_loop()) if config.WATCH_ENABLED else None
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="Affluense-lite API", version="1.0.0", lifespan=lifespan)
 origins = [origin.strip() for origin in __import__("os").getenv(
     "FRONTEND_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
 ).split(",") if origin.strip()]
@@ -165,7 +204,7 @@ def _finish(result):
         result["benchmark"] = scored
     if result.get("people") or result.get("institutions"):
         try:
-            report.write(result)
+            result["saved_id"] = report.write(result).parent.name
         except Exception:
             logger.exception("Could not save the report for %s", result.get("event"))
     return result
@@ -318,4 +357,71 @@ def read_run(run_id: str):
     scored = benchmark.for_result(data)
     if scored:
         data["benchmark"] = scored
+    data["saved_id"] = run_id
     return data
+
+
+@app.post("/api/chat")
+async def chat_with_assistant(request: ChatRequest):
+    reports = await run_in_threadpool(library.load_reports)
+    focus = None
+    if request.run_id:
+        data, _ = _saved_report(request.run_id)
+        focus = next((r for r in reports if r["saved_id"] == request.run_id), None)
+        if focus is None:
+            focus = {**data, "saved_id": request.run_id}
+            reports.append(focus)
+    args = (request.question.strip(), [turn.model_dump() for turn in request.history], focus, reports)
+
+    if request.stream:
+        def events():
+            try:
+                for event in chat.respond(*args):
+                    yield json.dumps(event, ensure_ascii=False, default=str) + "\n"
+            except costlog.BudgetError as exc:
+                yield json.dumps({"type": "error", "detail": str(exc)}) + "\n"
+            except Exception:
+                logger.exception("Chat failed (run %s)", request.run_id)
+                yield json.dumps({"type": "error", "detail": CHAT_FAILED}) + "\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    try:
+        return await run_in_threadpool(chat.answer, *args)
+    except costlog.BudgetError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Chat failed (run %s)", request.run_id)
+        raise HTTPException(status_code=502, detail=CHAT_FAILED) from exc
+
+
+@app.get("/api/leads")
+def list_leads():
+    reports = library.load_reports()
+    return {"rows": library.leads(reports), "events": len(reports)}
+
+
+@app.get("/api/person")
+def read_person(name: str = Query(min_length=2, max_length=200)):
+    profile = library.person(name.strip(), library.load_reports())
+    if not profile["appearances"]:
+        raise HTTPException(status_code=404, detail="No saved analysis mentions this name.")
+    return profile
+
+
+@app.get("/api/watch")
+def read_watch():
+    items, last_poll = watcher.recent()
+    return {"enabled": config.WATCH_ENABLED, "interval_minutes": config.WATCH_INTERVAL_MINUTES,
+            "auto_analyze": config.WATCH_AUTO_ANALYZE, "alerts": bool(config.WATCH_WEBHOOK_URL),
+            "feeds": config.WATCH_FEEDS, "last_poll": last_poll, "items": items}
+
+
+@app.post("/api/watch/poll", dependencies=[Depends(_require_logs_access)])
+async def poll_watch():
+    out = await run_in_threadpool(watcher.poll)
+    if config.WATCH_AUTO_ANALYZE and out["new"]:
+        task = asyncio.create_task(_analyze_new_filings(out["new"]))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
+    return out

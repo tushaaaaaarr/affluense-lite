@@ -45,6 +45,16 @@ def test_scores_recall_precision_routing_and_shares():
     assert s["other_leads"] == ["Arvind Munde"]
 
 
+def test_aggregate_is_micro_averaged_over_runs():
+    one = benchmark.score({"people": [_lead("Rahul Bahri", shares=1800)], "institutions": []}, KEY)
+    full = benchmark.score({"people": [_lead(e["name"], shares=e["shares"]) for e in KEY["individuals"]],
+                            "institutions": [_lead("Mace Private Limited", shares=765900)]}, KEY)
+
+    totals = benchmark.aggregate([one, full])
+
+    assert totals == {"runs": 2, "recall": 0.625, "precision": 1.0, "routing": 1.0, "shares_exact": 1.0}
+
+
 def test_only_runs_that_read_the_benchmarked_filing_are_scored(monkeypatch):
     monkeypatch.setattr(benchmark, "load_keys", lambda: [KEY])
     result = {"people": [_lead("Rahul Bahri")], "institutions": []}

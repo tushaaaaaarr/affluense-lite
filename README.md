@@ -54,7 +54,25 @@ CSV logs can be cleared when the service restarts or redeploys.
     environment and never commit them.
 
 The API accepts public HTTP(S) source links and optional uploaded PDF copies for blocked sources.
-It exposes `/api/health`, `POST /api/events/analyze`, and `POST /api/events/analyze-upload`.
+It exposes `/api/health`, `POST /api/events/analyze`, `POST /api/events/analyze-upload`, and
+`POST /api/chat` (the assistant on the right of the UI: it knows every saved analysis, optionally
+focuses on the open one, answers facts only from those reports with source citations, and flags any
+number not found in them).
+
+**More in the UI:** an **All leads** tab (every person across saved analyses, with filters and a
+"2+ events" view), a **person profile** (every appearance, evidence, estimate working; open it from a
+lead row, the leads table, or a name in a chat answer), and a **New filings** bell.
+
+**Assistant:** a small planner call picks lookups (`list_events`, `get_event`, `search_leads`,
+`get_person`, `search_evidence`) over the saved reports; plain code runs them; the answer streams
+word by word from those results only (`POST /api/chat` with `"stream": true` returns NDJSON).
+
+**Filing watcher:** `python backend/watch.py` checks the feeds in `WATCH_FEEDS` (SEBI RSS by default)
+once and records new IPO/buyback/acquisition filings for free; `--analyze` also runs the pipeline on
+each. Set `WATCH_ENABLED=1` to poll inside the API server, `WATCH_AUTO_ANALYZE=1` to analyze
+automatically (costs model credits), and `WATCH_WEBHOOK_URL` for Slack/Teams alerts. See
+`backend/.env.example`. Endpoints: `GET /api/watch`, `POST /api/watch/poll` (log sign-in),
+`GET /api/leads`, `GET /api/person?name=`.
 
 ### Example UI inputs
 
@@ -123,7 +141,9 @@ sign-in as cost logs. The database is local/ephemeral on a free Render instance.
 Run `python -m pytest -q` for the offline evaluation set. It includes source-quote verification,
 buyback spokesperson rejection, ambiguous-name handling, corroboration signals, and valid no-lead
 outcomes. Live event outputs are also retained in `backend/outputs/<event>/report.json` for manual
-spot checks.
+spot checks. From `backend/`, `python evaluate.py --min-recall 0.9 --min-precision 0.95` scores every
+benchmarked report, prints totals with the model and prompt versions, and exits 1 if a total falls
+below a limit (`--json` for machine-readable output).
 
 **What the real runs cost** (model `gemini-3.5-flash-lite`, paid-tier prices; see `backend/outputs/runs.csv`):
 SEDEMAC IPO $0.021 (582-page prospectus, 18 people, 4 model calls, 20 s) · Jio IPO $0.0041.

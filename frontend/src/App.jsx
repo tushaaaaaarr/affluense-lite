@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import * as XLSX from "xlsx";
-import { ArrowDownRight, ArrowLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardCheck, Download, ExternalLink, FileText, FileUp, History, KeyRound, ListOrdered, LoaderCircle, MessageSquareText, Moon, Quote, Search, ShieldCheck, Sparkles, Sun, Target, Users, X } from "lucide-react";
-
-const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
+import { ArrowDownRight, ArrowLeft, ArrowUpRight, Bell, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardCheck, Download, ExternalLink, FileText, FileUp, History, KeyRound, ListOrdered, LoaderCircle, MessageSquareText, Moon, Quote, Search, ShieldCheck, Sparkles, Sun, Target, UserRound, Users, X } from "lucide-react";
+import Assistant from "./Assistant";
+import LeadsView from "./LeadsView";
+import PersonProfile from "./PersonProfile";
+import WatchPanel from "./WatchPanel";
+import { API_URL, amountLabel, apiError, basicAuthHeader, errorDetail, evidenceHref, percent, reasonLabel } from "./shared";
 
 const STAGES = [
   { id: "fetch", label: "Read sources" },
@@ -15,28 +17,6 @@ const STAGES = [
 ];
 
 const SCORE_PARTS = [["amount", "Proceeds size"], ["confidence", "Identity confidence"], ["timing", "Timing"]];
-
-function percent(rate) {
-  return rate == null ? "n/a" : `${Math.round(rate * 100)}%`;
-}
-
-function errorDetail(body, fallback) {
-  if (typeof body?.detail === "string") return body.detail;
-  if (Array.isArray(body?.detail) && body.detail[0]?.msg) return body.detail[0].msg.replace(/^Value error, /, "");
-  return fallback;
-}
-
-function apiError(reason) {
-  return reason.message === "Failed to fetch"
-    ? "Can't reach the analysis API. Check its URL and that the backend is awake."
-    : reason.message;
-}
-
-function evidenceHref(item) {
-  if (!/^https?:\/\//i.test(item.url || "")) return undefined;
-  const base = item.url.split("#")[0];
-  return item.page && /\.pdf($|\?)/i.test(base) ? `${base}#page=${item.page}` : item.url;
-}
 
 async function readAnalysisStream(response, onProgress) {
   const reader = response.body.getReader();
@@ -58,29 +38,9 @@ async function readAnalysisStream(response, onProgress) {
   }
 }
 
-function amountLabel(amount) {
-  if (amount?.high == null) return "Not estimable";
-  const crore = (amount.high / 10_000_000).toLocaleString("en-IN", { maximumFractionDigits: 1 });
-  if (amount.low === amount.high) return `₹${crore} cr`;
-  const low = (amount.low / 10_000_000).toLocaleString("en-IN", { maximumFractionDigits: 1 });
-  return `₹${low}–${crore} cr`;
-}
-
 function safeSpreadsheetText(value) {
   const text = value == null ? "" : String(value);
   return /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
-}
-
-function reasonLabel(link) {
-  const labels = {
-    sold_in_offer: "Sold shares in offer",
-    tendered_in_buyback: "Tendered shares in buyback",
-    sold_to_acquirer: "Sold shares to acquirer",
-    esop: "ESOP shares held or paid out",
-    early_investor: "Early investor exit",
-    other: "Other transaction",
-  };
-  return labels[link] || "Transaction not classified";
 }
 
 function csvCell(value) {
@@ -89,13 +49,8 @@ function csvCell(value) {
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
-function basicAuthHeader(username, password) {
-  const bytes = new TextEncoder().encode(`${username}:${password}`);
-  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
-  return `Basic ${btoa(binary)}`;
-}
-
-function downloadWorkbook(result) {
+async function downloadWorkbook(result) {
+  const XLSX = await import("xlsx");
   const people = result.people || [];
   const institutions = result.institutions || [];
   const allLeads = [
@@ -186,6 +141,10 @@ function App() {
   const [progress, setProgress] = useState([]);
   const [runs, setRuns] = useState([]);
   const [openingRun, setOpeningRun] = useState("");
+  const [view, setView] = useState("analyze");
+  const [profileName, setProfileName] = useState(null);
+  const [watchOpen, setWatchOpen] = useState(false);
+  const [watchUnseen, setWatchUnseen] = useState(0);
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 
   useEffect(() => {
@@ -196,6 +155,14 @@ function App() {
       // storage can be blocked; the theme still applies for this visit
     }
   }, [theme]);
+
+  useEffect(() => {
+    fetch(`${API_URL}/api/watch`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => body && setWatchUnseen(unseenFilings(body.items || [])))
+      .catch(() => {});
+  }, []);
+
   // results shown per browser-history entry, so Back/Forward can restore them
   const shownResults = useRef(new Map());
 
@@ -219,7 +186,7 @@ function App() {
     setExpandedRows({});
     setResult(body);
     const url = runId ? `#run=${encodeURIComponent(runId)}` : "#result";
-    window.history[replace ? "replaceState" : "pushState"]({ resultKey }, "", url);
+    window.historyreplace ? "replaceState" : "pushState";
   }
 
   function closeResult() {
@@ -386,6 +353,32 @@ function App() {
     return `${result?.run_id || result?.event || "run"}:${person.name}`;
   }
 
+  function openRunFromAnywhere(id) {
+    setProfileName(null);
+    setWatchOpen(false);
+    setView("analyze");
+    openRun(id);
+  }
+
+  function analyzeWatchItem(item) {
+    setWatchOpen(false);
+    setView("analyze");
+    if (result) closeResult();
+    setName(item.title.slice(0, 160));
+    setSourceText(item.link);
+    window.setTimeout(() => document.getElementById("event-name")?.focus(), 0);
+  }
+
+  function markFilingsSeen(items) {
+    const newest = Math.max(0, ...items.map((item) => item.id));
+    try {
+      localStorage.setItem("filingsSeen", String(newest));
+    } catch {
+      // storage can be blocked; the badge just reappears next visit
+    }
+    setWatchUnseen(0);
+  }
+
   async function saveReview(person) {
     const key = reviewKey(person);
     const decision = reviewDecisions[key];
@@ -462,13 +455,19 @@ function App() {
           </a>
           <span className="beta-badge"><span className="status-dot" /> Private beta · India</span>
         </div>
+        <nav className="view-tabs" aria-label="Views">
+          <button type="button" className={view === "analyze" ? "active" : ""} aria-current={view === "analyze" ? "page" : undefined} onClick={() => setView("analyze")}><Search size={14} /> Analyze</button>
+          <button type="button" className={view === "leads" ? "active" : ""} aria-current={view === "leads" ? "page" : undefined} onClick={() => setView("leads")}><Users size={14} /> All leads</button>
+        </nav>
         <div className="topbar-actions">
+          <button className="theme-toggle filings-button" type="button" onClick={() => setWatchOpen(true)} aria-label={`New filings${watchUnseen ? ` (${watchUnseen} unseen)` : ""}`} title="New filings"><Bell size={16} />{watchUnseen > 0 && <span className="filings-badge">{watchUnseen > 9 ? "9+" : watchUnseen}</span>}</button>
           <button className="theme-toggle" type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`} title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
           <button className="logs-open-button" type="button" onClick={() => setLogsOpen(true)} aria-expanded={logsOpen}><ClipboardCheck size={15} /> Review & logs</button>
           <a className="docs-link" href="https://github.com/tushaaaaaarr/affluense-lite" target="_blank" rel="noreferrer">Project <ExternalLink size={14} /></a>
         </div>
       </header>
 
+      {view === "leads" ? <LeadsView onOpenPerson={setProfileName} onOpenRun={openRunFromAnywhere} /> : <>
       <section className="intro" id="top">
         <h1>Find the people behind the event</h1>
         <p className="intro-copy">Turn public filings and news into a verified, prioritized call list for your next conversation.</p>
@@ -579,7 +578,7 @@ function App() {
                   <div><strong>{funnel.entities}</strong><span>Unique names</span></div>
                   <ChevronRight size={16} aria-hidden="true" />
                   <div><strong>{funnel.people}</strong><span>People · {funnel.institutions} institutions</span></div>
-                  <p className="funnel-note">{funnel.mentions_rejected} mention{funnel.mentions_rejected === 1 ? "" : "s"} rejected for lacking a word-for-word source quote{funnel.fields_removed ? `; ${funnel.fields_removed} unsupported field${funnel.fields_removed === 1 ? "" : "s"} removed from kept names` : ""}.</p>
+                  <p className="funnel-note">{funnel.mentions_rejected} mention{funnel.mentions_rejected === 1 ? "" : "s"} rejected for lacking a word-for-word source quote{funnel.fields_removed ? `; ${funnel.fields_removed} unsupported field${funnel.fields_removed === 1 ? "" : "s"} removed from kept names` : ""}{funnel.mentions_repaired ? `; ${funnel.mentions_repaired} recovered after a self-correction pass` : ""}.</p>
                 </div>
               )}
               {bench && (
@@ -634,7 +633,7 @@ function App() {
                               <td colSpan="8">
                                 <div className="detail-grid">
                                   <section>
-                                    <h4>RM brief</h4>
+                                    <div className="detail-section-head"><h4>RM brief</h4><button type="button" className="link-button" onClick={() => setProfileName(person.name)}><UserRound size={13} /> View profile</button></div>
                                     <p>{person.brief || "No brief available."}</p>
                                     {person.amount?.working && <><h4>Estimate working</h4><p>{person.amount.working}</p></>}
                                     {person.timing?.text && <><h4>Timing</h4><p>{person.timing.text}</p></>}
@@ -708,6 +707,7 @@ function App() {
           )}
         </section>
       </div>
+      </>}
       {logsOpen && <div className="logs-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setLogsOpen(false); }}><section className="logs-modal" role="dialog" aria-modal="true" aria-labelledby="logs-heading">
         <div className="logs-heading"><div><h2 id="logs-heading">Review & logs</h2><p>Review model calls, cached runs, token counts, and per-person cost records.</p></div><button className="logs-close-button" type="button" aria-label="Close review and logs" onClick={() => setLogsOpen(false)}><X size={18} /></button></div>
         <div className="logs-access">
@@ -727,8 +727,21 @@ function App() {
         {logData && <><p className="logs-count">Showing {logData.rows.length} of {logData.total} {logKind === "costs" ? "model calls" : "runs"}. Download CSV for the complete file.</p><div className="table-wrap logs-table-wrap"><table className="logs-table"><thead><tr>{logData.columns.map((column) => <th key={column}>{logLabels[column] || column}</th>)}</tr></thead><tbody>{logData.rows.map((row, rowIndex) => <tr key={`${row.run_id}-${row.time}-${rowIndex}`}>{logData.columns.map((column) => <td key={column}>{row[column] || "—"}</td>)}</tr>)}{logData.rows.length === 0 && <tr><td className="no-people" colSpan={logData.columns.length}>No log entries yet.</td></tr>}</tbody></table></div></>}
       </section></div>}
       <footer className="page-footer"><span>© Affluense Lite</span><span>Estimates are evidence-based and not financial advice.</span></footer>
+      {profileName && <PersonProfile name={profileName} onClose={() => setProfileName(null)} onOpenRun={openRunFromAnywhere} />}
+      {watchOpen && <WatchPanel authHeader={logsUsername && logsPassword ? basicAuthHeader(logsUsername, logsPassword) : null} onClose={() => setWatchOpen(false)} onUseItem={analyzeWatchItem} onOpenRun={openRunFromAnywhere} onSeen={markFilingsSeen} />}
+      <Assistant focusRun={result?.saved_id ? { saved_id: result.saved_id, event: result.event } : null} onOpenPerson={setProfileName} />
     </main>
   );
+}
+
+function unseenFilings(items) {
+  let seen = 0;
+  try {
+    seen = Number(localStorage.getItem("filingsSeen")) || 0;
+  } catch {
+    // storage can be blocked; treat everything as unseen
+  }
+  return items.filter((item) => item.id > seen && item.status === "new").length;
 }
 
 export default App;

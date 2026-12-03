@@ -70,7 +70,7 @@ def test_analyze_can_access_followon_database_from_worker_thread(monkeypatch):
 
 def test_analyze_can_access_llm_cache_from_worker_thread(monkeypatch):
     expected = {"event": "Example IPO", "people": [], "institutions": [], "cost": {"cost_usd": 0}}
-    monkeypatch.setattr(llm, "_call", lambda model, system, prompt, max_tokens: ("cached response", 1, 1))
+    monkeypatch.setattr(llm, "_call", lambda model, system, prompt, max_tokens, json_mode=False: ("cached response", 1, 1))
     prompt = f"api-cache-worker-thread-regression-{id(monkeypatch)}"
 
     def run_event(spec, follow_web=False):
